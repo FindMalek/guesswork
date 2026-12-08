@@ -3,6 +3,7 @@ import { Inter, DM_Mono, Stack_Sans_Notch } from "next/font/google";
 import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AmbientBackground } from "@/components/ambient-background";
+import { Analytics } from "@/components/analytics";
 import "./globals.css";
 
 // Same three-font pairing as tester.army/e2e: Inter for body copy, DM Mono
@@ -50,6 +51,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
             {children}
           </TooltipProvider>
         </ThemeProvider>
+        <Analytics />
       </body>
     </html>
   );
