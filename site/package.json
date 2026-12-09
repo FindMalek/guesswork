@@ -14,7 +14,13 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",
+    "@opentelemetry/exporter-trace-otlp-proto": "^0.302.0",
+    "@opentelemetry/resources": "^3.1.2",
+    "@opentelemetry/sdk-node": "^0.302.0",
+    "@opentelemetry/semantic-conventions": "^1.45.0",
     "@remixicon/react": "^4.9.0",
+    "@sentry/browser": "^9.47.2",
+    "@sentry/node": "^9.47.2",
     "@t3-oss/env-core": "^0.13.11",
     "@typesafe-ai/sdk": "^0.6.0",
     "class-variance-authority": "^0.7.1",
