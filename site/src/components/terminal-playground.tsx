@@ -22,16 +22,25 @@ interface SuggestResponse {
   ok: boolean;
   suggestion?: Suggestion | null;
   reason?: string;
+  source?: "model";
+}
+
+interface FetchedSuggestion {
+  suggestion: Suggestion | undefined;
+  /** true: Jev ranked this. false: the server can't reach Jev. undefined: no signal either way. */
+  modelRanked: boolean | undefined;
 }
 
 /**
  * Asks the real /api/suggest route (a rate-limited server proxy to the real
  * Jev model, see src/lib/typesafe-client.ts) for a ranked suggestion.
- * Returns undefined on ANY non-success outcome -- rate limit, no server
- * credentials, provider timeout, or a network failure reaching the route at
- * all -- so the caller has one fallback path, not several.
+ * `suggestion` is undefined on ANY non-success outcome -- rate limit, no
+ * server credentials, provider timeout, or a network failure reaching the
+ * route at all -- so the caller has one fallback path, not several.
+ * `modelRanked` lets the caption follow what actually happened: a key that
+ * is set but dead looks live to `GET /api/suggest` but fails here.
  */
-async function fetchJevSuggestion(typed: string, signal: AbortSignal): Promise<Suggestion | undefined> {
+async function fetchJevSuggestion(typed: string, signal: AbortSignal): Promise<FetchedSuggestion> {
   try {
     const res = await fetch("/api/suggest", {
       method: "POST",
@@ -40,9 +49,11 @@ async function fetchJevSuggestion(typed: string, signal: AbortSignal): Promise<S
       signal,
     });
     const data = (await res.json()) as SuggestResponse;
-    return data.ok ? (data.suggestion ?? undefined) : undefined;
+    const modelRanked =
+      data.source === "model" ? true : data.reason === "unconfigured" || data.reason === "provider_error" ? false : undefined;
+    return { suggestion: data.ok ? (data.suggestion ?? undefined) : undefined, modelRanked };
   } catch {
-    return undefined;
+    return { suggestion: undefined, modelRanked: undefined };
   }
 }
 
@@ -109,8 +120,9 @@ export function TerminalPlayground() {
       const controller = new AbortController();
       abortRef.current = controller;
 
-      fetchJevSuggestion(buffer, controller.signal).then((real) => {
+      fetchJevSuggestion(buffer, controller.signal).then(({ suggestion: real, modelRanked }) => {
         if (controller.signal.aborted) return;
+        if (modelRanked !== undefined) setLive(modelRanked);
         if (real) {
           setResult({ buffer, suggestion: real });
           return;
@@ -255,13 +267,10 @@ export function TerminalPlayground() {
           <kbd className="text-terminal-text">&rarr;</kbd> to accept
         </div>
       </div>
-      <p className="mx-auto mt-2.5 min-h-4 max-w-xl text-center font-mono text-xs text-muted-foreground" aria-live="polite">
+      <p className="mx-auto mt-2.5 min-h-12 max-w-xl text-center font-mono text-xs leading-4 text-muted-foreground sm:min-h-8">
         {live === true && <>A live demo, ranked by the real Jev model &mdash; not a recording, not hardcoded.</>}
         {live === false && (
-          <>
-            Live model ranking is off on this deploy, so fuzzy matches here come from a simple local scorer. The
-            installed plugin uses a real model.
-          </>
+          <>Demo mode: suggestions and scores here come from a simple local scorer. The installed plugin uses a real model.</>
         )}
       </p>
     </div>

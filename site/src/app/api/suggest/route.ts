@@ -24,7 +24,7 @@ import { hasTypeSafeCredentials, rankWithJev } from "@/lib/typesafe-client";
 export const dynamic = "force-dynamic";
 
 export function GET() {
-  return NextResponse.json({ live: hasTypeSafeCredentials() });
+  return NextResponse.json({ live: hasTypeSafeCredentials() }, { headers: { "Cache-Control": "no-store" } });
 }
 
 const RequestBody = z.object({
@@ -67,7 +67,7 @@ export async function POST(request: Request) {
   try {
     const { ranked, hasCompletion } = await rankWithJev(typed, candidates);
     const suggestion = pickSuggestion({ mode, hasCompletion, ranked }) ?? null;
-    return NextResponse.json({ ok: true, suggestion, mode });
+    return NextResponse.json({ ok: true, suggestion, mode, source: "model" as const });
   } catch {
     // Provider timeout, network error, or API error -- degrade rather than
     // surface a broken demo.
