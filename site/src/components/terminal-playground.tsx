@@ -29,24 +29,37 @@ interface SuggestResponse {
   suggestion?: Suggestion | null;
   reason?: string;
   source?: "model";
+  rankedBy?: string;
+}
+
+/** What the caption says about the ranker: live with a name, demo mode, or unknown (undefined). */
+interface LiveStatus {
+  live: boolean;
+  /** Who ranked it, e.g. "the real Jev model" or "openai/gpt-oss-20b on Groq". Only set when live. */
+  rankedBy?: string;
 }
 
 interface FetchedSuggestion {
-  suggestion: Suggestion | undefined;
-  /** true: Jev ranked this. false: the server can't reach Jev. undefined: no signal either way. */
-  modelRanked: boolean | undefined;
+  /** The server's answer, including a deliberate "nothing fits". Only `undefined` falls back to `fakeSuggest()`. */
+  suggestion: Suggestion | null | undefined;
+  /** live: a model ranked this. not live: the server can't reach one. undefined: no signal either way. */
+  status: LiveStatus | undefined;
+}
+
+function rankedByOf(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
 /**
- * Asks the real /api/suggest route (a rate-limited server proxy to the real
- * Jev model, see src/lib/typesafe-client.ts) for a ranked suggestion.
+ * Asks the real /api/suggest route (a rate-limited server proxy to a real
+ * model, see src/lib/model-client.ts) for a ranked suggestion.
  * `suggestion` is undefined on ANY non-success outcome -- rate limit, no
  * server credentials, provider timeout, or a network failure reaching the
  * route at all -- so the caller has one fallback path, not several.
- * `modelRanked` lets the caption follow what actually happened: a key that
+ * `status` lets the caption follow what actually happened: a key that
  * is set but dead looks live to `GET /api/suggest` but fails here.
  */
-async function fetchJevSuggestion(
+async function fetchModelSuggestion(
   typed: string,
   signal: AbortSignal,
 ): Promise<FetchedSuggestion> {
@@ -58,35 +71,42 @@ async function fetchJevSuggestion(
       signal,
     });
     const data = (await res.json()) as SuggestResponse;
-    const modelRanked =
+    const status: LiveStatus | undefined =
       data.source === "model"
-        ? true
-        : data.reason === "unconfigured" || data.reason === "provider_error"
-          ? false
+        ? { live: true, rankedBy: rankedByOf(data.rankedBy) }
+        : data.reason === "unconfigured" ||
+            data.reason === "provider_error" ||
+            data.reason === "rate_limited"
+          ? // These all mean the caller shows `fakeSuggest()` output, so the
+            // caption must not keep saying a model ranked it.
+            { live: false }
           : undefined;
     return {
-      suggestion: data.ok ? (data.suggestion ?? undefined) : undefined,
-      modelRanked,
+      suggestion: data.ok ? (data.suggestion ?? null) : undefined,
+      status,
     };
   } catch {
-    return { suggestion: undefined, modelRanked: undefined };
+    return { suggestion: undefined, status: undefined };
   }
 }
 
 /**
- * Whether this deploy can reach the real model. `TYPESAFE_API_KEY` is
- * optional (see src/env.ts), and without it every fuzzy suggestion comes
+ * Whether this deploy can reach a real model, and which. Both keys are
+ * optional (see src/env.ts), and without them every fuzzy suggestion comes
  * from `fakeSuggest()`, so the caption has to say so instead of claiming a
- * live model. A failed request returns undefined (unknown), not false, so
- * a flaky status call never labels a working deploy as demo mode.
+ * live model. A failed request returns undefined (unknown), not demo mode,
+ * so a flaky status call never labels a working deploy as demo mode.
  */
 async function fetchLiveStatus(
   signal: AbortSignal,
-): Promise<boolean | undefined> {
+): Promise<LiveStatus | undefined> {
   try {
     const res = await fetch("/api/suggest", { signal });
-    const data = (await res.json()) as { live?: unknown };
-    return typeof data.live === "boolean" ? data.live : undefined;
+    const data = (await res.json()) as { live?: unknown; rankedBy?: unknown };
+    if (typeof data.live !== "boolean") return undefined;
+    return data.live
+      ? { live: true, rankedBy: rankedByOf(data.rankedBy) }
+      : { live: false };
   } catch {
     return undefined;
   }
@@ -118,13 +138,13 @@ export function TerminalPlayground() {
   const [result, setResult] = useState<SuggestionResult | undefined>();
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const [live, setLive] = useState<boolean | undefined>();
+  const [live, setLive] = useState<LiveStatus | undefined>();
 
   useEffect(() => {
     const controller = new AbortController();
-    fetchLiveStatus(controller.signal).then((isLive) => {
+    fetchLiveStatus(controller.signal).then((status) => {
       // A suggestion result that already landed is the stronger signal.
-      if (!controller.signal.aborted) setLive((current) => current ?? isLive);
+      if (!controller.signal.aborted) setLive((current) => current ?? status);
     });
     return () => controller.abort();
   }, []);
@@ -140,12 +160,12 @@ export function TerminalPlayground() {
       const controller = new AbortController();
       abortRef.current = controller;
 
-      fetchJevSuggestion(buffer, controller.signal).then(
-        ({ suggestion: real, modelRanked }) => {
+      fetchModelSuggestion(buffer, controller.signal).then(
+        ({ suggestion: real, status }) => {
           if (controller.signal.aborted) return;
-          if (modelRanked !== undefined) setLive(modelRanked);
-          if (real) {
-            setResult({ buffer, suggestion: real });
+          if (status !== undefined) setLive(status);
+          if (real !== undefined) {
+            setResult({ buffer, suggestion: real ?? undefined });
             return;
           }
           const fake = fakeSuggest(buffer, FAKE_HISTORY);
@@ -306,13 +326,13 @@ export function TerminalPlayground() {
         </div>
       </div>
       <p className="mx-auto mt-2.5 min-h-12 max-w-xl text-center font-mono text-xs leading-4 text-muted-foreground sm:min-h-8">
-        {live === true && (
+        {live?.live === true && (
           <>
-            A live demo, ranked by the real Jev model &mdash; not a recording,
-            not hardcoded.
+            A live demo, ranked by {live.rankedBy ?? "a real model"} &mdash;
+            not a recording, not hardcoded.
           </>
         )}
-        {live === false && (
+        {live?.live === false && (
           <>
             Demo mode: suggestions and scores here come from a simple local
             scorer. The installed plugin uses a real model.

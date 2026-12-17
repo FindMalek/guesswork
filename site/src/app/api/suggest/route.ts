@@ -3,11 +3,12 @@ import { z } from "zod";
 import { FAKE_HISTORY } from "@/lib/fake-history";
 import { suggestRateLimiters } from "@/lib/rate-limiter";
 import { pickSuggestion, selectCandidates, type Suggestion } from "@/lib/suggest-core";
-import { hasTypeSafeCredentials, rankWithJev } from "@/lib/typesafe-client";
+import { activeRanker, rankWithModel, type Ranker } from "@/lib/model-client";
 
 /**
- * Real Jev ranking for the landing-page terminal playground, kept behind a
- * server route so `TYPESAFE_API_KEY` never reaches the browser. Always
+ * Real model ranking for the landing-page terminal playground (Jev via
+ * TypeSafe, else the plugin's Groq provider; see `model-client.ts`), kept
+ * behind a server route so neither key ever reaches the browser. Always
  * ranks against the fixed, fabricated `FAKE_HISTORY` -- never anything from
  * the request -- since this is a public demo, not a place to accept
  * arbitrary user data.
@@ -20,11 +21,58 @@ import { hasTypeSafeCredentials, rankWithJev } from "@/lib/typesafe-client";
 
 // The page itself is static, so whether this deploy has a key can't be baked
 // in at build time (Dokploy sets runtime env only). The playground asks here
-// on mount so its caption never claims real Jev ranking when there is none.
+// on mount so its caption names what really ranks it, or says demo mode.
 export const dynamic = "force-dynamic";
 
 export function GET() {
-  return NextResponse.json({ live: hasTypeSafeCredentials() }, { headers: { "Cache-Control": "no-store" } });
+  const ranker = usableRanker();
+  return NextResponse.json(
+    { live: ranker !== undefined, rankedBy: ranker?.label },
+    { headers: { "Cache-Control": "no-store" } },
+  );
+}
+
+// Every request ranks `typed` against the same fixed `FAKE_HISTORY`, so a
+// model answer for a given `typed` stays valid; caching it means the preset
+// chips and common prefixes everyone types cost one provider call per hour,
+// not one per visitor. Only successful model answers are stored. Bounded so
+// a flood of distinct strings can't grow it without limit (oldest evicted).
+const CACHE_TTL_MS = 60 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 500;
+const answerCache = new Map<string, { expires: number; suggestion: Suggestion | null }>();
+
+function cachedAnswer(typed: string): { suggestion: Suggestion | null } | undefined {
+  const hit = answerCache.get(typed);
+  if (!hit) return undefined;
+  answerCache.delete(typed);
+  if (Date.now() > hit.expires) return undefined;
+  // Re-inserted so eviction drops the least recently used entry, keeping the
+  // preset chips cached even if someone floods distinct strings.
+  answerCache.set(typed, hit);
+  return hit;
+}
+
+// Concurrent requests for the same uncached `typed` share one provider call.
+const inFlight = new Map<string, Promise<Suggestion | null>>();
+
+// After a provider error (dead key, outage, provider-side rate limit) the
+// demo stays in demo mode for a minute: GET stops claiming live and POST
+// skips the provider, so a broken key doesn't spend the budget on calls that
+// all fail, and the caption doesn't flip back to "live" on every page load.
+const COOLDOWN_MS = 60 * 1000;
+let coolingUntil = 0;
+
+function usableRanker(): Ranker | undefined {
+  return Date.now() < coolingUntil ? undefined : activeRanker();
+}
+
+function cacheAnswer(typed: string, suggestion: Suggestion | null) {
+  answerCache.delete(typed);
+  if (answerCache.size >= CACHE_MAX_ENTRIES) {
+    const oldest = answerCache.keys().next().value;
+    if (oldest !== undefined) answerCache.delete(oldest);
+  }
+  answerCache.set(typed, { expires: Date.now() + CACHE_TTL_MS, suggestion });
 }
 
 const RequestBody = z.object({
@@ -33,7 +81,7 @@ const RequestBody = z.object({
 
 export async function POST(request: Request) {
   const identifier = suggestRateLimiters.perIp.getIdentifier(request.headers);
-  if (!suggestRateLimiters.perIp.check(identifier).success || !suggestRateLimiters.global.check("all").success) {
+  if (!suggestRateLimiters.perIp.check(identifier).success) {
     return NextResponse.json({ ok: false, reason: "rate_limited" as const });
   }
 
@@ -60,17 +108,56 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, suggestion, mode });
   }
 
-  if (!hasTypeSafeCredentials()) {
+  if (!activeRanker()) {
     return NextResponse.json({ ok: false, reason: "unconfigured" as const });
+  }
+  const ranker = usableRanker();
+  if (!ranker) {
+    return NextResponse.json({ ok: false, reason: "provider_error" as const });
+  }
+
+  const cached = cachedAnswer(typed);
+  if (cached) {
+    return NextResponse.json({
+      ok: true,
+      suggestion: cached.suggestion,
+      mode,
+      source: "model" as const,
+      rankedBy: ranker.label,
+    });
+  }
+
+  let pending = inFlight.get(typed);
+  if (!pending) {
+    // Checked only when a provider call is about to happen, so cache hits,
+    // joined in-flight calls and the single-prefix shortcut above never spend
+    // the shared budget.
+    if (
+      !suggestRateLimiters.providerPerMinute.check("all").success ||
+      !suggestRateLimiters.providerPerDay.check("all").success
+    ) {
+      return NextResponse.json({ ok: false, reason: "rate_limited" as const });
+    }
+    pending = rankWithModel(ranker.provider, typed, candidates)
+      .then(({ ranked, hasCompletion }) => {
+        const suggestion = pickSuggestion({ mode, hasCompletion, ranked }) ?? null;
+        cacheAnswer(typed, suggestion);
+        return suggestion;
+      })
+      .finally(() => inFlight.delete(typed));
+    inFlight.set(typed, pending);
   }
 
   try {
-    const { ranked, hasCompletion } = await rankWithJev(typed, candidates);
-    const suggestion = pickSuggestion({ mode, hasCompletion, ranked }) ?? null;
-    return NextResponse.json({ ok: true, suggestion, mode, source: "model" as const });
-  } catch {
+    const suggestion = await pending;
+    return NextResponse.json({ ok: true, suggestion, mode, source: "model" as const, rankedBy: ranker.label });
+  } catch (error) {
     // Provider timeout, network error, or API error -- degrade rather than
-    // surface a broken demo.
+    // surface a broken demo. Logged by class and status only, never the
+    // request (the SDK's error objects can carry headers).
+    coolingUntil = Date.now() + COOLDOWN_MS;
+    const status = (error as { status?: unknown } | null)?.status;
+    console.error(`suggest: ${ranker.provider} failed`, error instanceof Error ? error.name : typeof error, status ?? "");
     return NextResponse.json({ ok: false, reason: "provider_error" as const });
   }
 }

@@ -1,31 +1,76 @@
 import "server-only";
 import { choice, noul, TypeSafeClient } from "@typesafe-ai/sdk";
+// The zsh plugin's own Groq transport, imported rather than copied, so the
+// playground's Groq path sends exactly what `guesswork` sends with
+// `GROQ_API_KEY` set. next.config.ts widens the Turbopack root to allow this.
+import { DEFAULT_GROQ_MODEL, groqFetch } from "../../../src/groq";
 import type { Candidate, Suggestion } from "./suggest-core";
 import { env } from "@/env";
 
 /**
- * Real Jev call for the terminal playground -- the request shape (the
+ * Real model call for the terminal playground -- the request shape (the
  * Choice + Noul pair, the prompt text, the field names) is copied verbatim
  * from `src/suggest.ts` at the repo root, which is what the actual zsh
  * plugin sends. `selectCandidates`/`pickSuggestion` (ported in
  * `suggest-core.ts`) already handle everything that's an exact rule; this
  * module only owns the network call itself. Keep this in sync by hand if
  * `src/suggest.ts`'s request shape ever changes.
+ *
+ * Provider order mirrors `buildClient()` in `src/cli.ts`, minus the two
+ * this deploy has no credentials for: TypeSafe (the real Jev model) when
+ * `TYPESAFE_API_KEY` is set, else Groq when `GROQ_API_KEY` is set. Groq runs
+ * a general-purpose chat model on the same task, not Jev, and `label` says
+ * so wherever the caption names the ranker.
  */
 
 const MAX_COMMAND_CHARS = 240;
 const REQUEST_TIMEOUT_MS = 8000;
+// The SDK retries 408/429/5xx twice by default, which would turn one counted
+// call into three upstream requests against a key other apps share, and keep
+// a visitor waiting ~25s. The playground falls back instantly instead.
+const NO_RETRIES = { maxRetries: 0 };
 
-let client: TypeSafeClient | undefined;
+export type Provider = "typesafe" | "groq";
 
-/** Lazily constructed so a missing key doesn't throw at module load. */
-function getClient(): TypeSafeClient {
-  client ??= new TypeSafeClient({ apiKey: env.TYPESAFE_API_KEY, timeout: REQUEST_TIMEOUT_MS, logLevel: "error" });
-  return client;
+export interface Ranker {
+  provider: Provider;
+  /** Human-readable name of what ranks the suggestions, shown in the caption. */
+  label: string;
 }
 
-export function hasTypeSafeCredentials(): boolean {
-  return Boolean(env.TYPESAFE_API_KEY);
+/** Which provider this deploy ranks with, or undefined when it has no key for any. */
+export function activeRanker(): Ranker | undefined {
+  if (env.TYPESAFE_API_KEY) return { provider: "typesafe", label: "the real Jev model" };
+  if (env.GROQ_API_KEY) return { provider: "groq", label: `${DEFAULT_GROQ_MODEL} on Groq` };
+  return undefined;
+}
+
+let client: { provider: Provider; client: TypeSafeClient } | undefined;
+
+/** Lazily constructed so a missing key doesn't throw at module load. */
+function getClient(provider: Provider): TypeSafeClient {
+  if (client?.provider === provider) return client.client;
+  const built =
+    provider === "typesafe"
+      ? new TypeSafeClient({
+          apiKey: env.TYPESAFE_API_KEY,
+          timeout: REQUEST_TIMEOUT_MS,
+          retry: NO_RETRIES,
+          logLevel: "error",
+        })
+      : new TypeSafeClient({
+          apiKey: env.GROQ_API_KEY,
+          baseURL: "https://api.groq.com/openai/v1",
+          // Without this the SDK sends its own default, `jev-latest`, and
+          // `groqFetch` forwards it to Groq, which has no such model.
+          defaultModel: DEFAULT_GROQ_MODEL,
+          timeout: REQUEST_TIMEOUT_MS,
+          retry: NO_RETRIES,
+          logLevel: "error",
+          fetch: groqFetch({ apiKey: env.GROQ_API_KEY! }),
+        });
+  client = { provider, client: built };
+  return built;
 }
 
 function displayCommand(command: string): string {
@@ -67,15 +112,19 @@ function buildRequest(typed: string, candidates: readonly Candidate[]) {
   return { state, questions };
 }
 
-export interface JevRankResult {
+export interface ModelRankResult {
   ranked: Suggestion[];
   hasCompletion: number;
 }
 
-/** Ranks `candidates` against `typed` via a real Jev request. Throws on timeout/network/API error -- the caller decides the fallback. */
-export async function rankWithJev(typed: string, candidates: readonly Candidate[]): Promise<JevRankResult> {
+/** Ranks `candidates` against `typed` with `provider`. Throws on timeout/network/API error -- the caller decides the fallback. */
+export async function rankWithModel(
+  provider: Provider,
+  typed: string,
+  candidates: readonly Candidate[],
+): Promise<ModelRankResult> {
   const { state, questions } = buildRequest(typed, candidates);
-  const response = await getClient().systemOne({ state, questions });
+  const response = await getClient(provider).systemOne({ state, questions });
 
   const probabilities = response.answers.completion.probabilities;
   const ranked = candidates

@@ -19,7 +19,8 @@
       }
     ],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@typesafe-ai/sdk": ["./node_modules/@typesafe-ai/sdk"]
     }
   },
   "include": [
