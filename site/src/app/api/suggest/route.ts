@@ -61,6 +61,10 @@ const inFlight = new Map<string, Promise<Suggestion | null>>();
 // all fail, and the caption doesn't flip back to "live" on every page load.
 const COOLDOWN_MS = 60 * 1000;
 let coolingUntil = 0;
+// Timeouts and connection errors carry no status. One is a slow generation;
+// several in a row is an outage, which should cool down like an error response.
+let failuresWithoutStatus = 0;
+const MAX_FAILURES_WITHOUT_STATUS = 3;
 
 function usableRanker(): Ranker | undefined {
   return Date.now() < coolingUntil ? undefined : activeRanker();
@@ -108,14 +112,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, suggestion, mode });
   }
 
-  if (!activeRanker()) {
+  const configured = activeRanker();
+  if (!configured) {
     return NextResponse.json({ ok: false, reason: "unconfigured" as const });
   }
-  const ranker = usableRanker();
-  if (!ranker) {
-    return NextResponse.json({ ok: false, reason: "provider_error" as const });
-  }
 
+  // Served even during a cooldown: these are real model answers already paid for.
   const cached = cachedAnswer(typed);
   if (cached) {
     return NextResponse.json({
@@ -123,8 +125,13 @@ export async function POST(request: Request) {
       suggestion: cached.suggestion,
       mode,
       source: "model" as const,
-      rankedBy: ranker.label,
+      rankedBy: configured.label,
     });
+  }
+
+  const ranker = usableRanker();
+  if (!ranker) {
+    return NextResponse.json({ ok: false, reason: "provider_error" as const });
   }
 
   let pending = inFlight.get(typed);
@@ -150,18 +157,26 @@ export async function POST(request: Request) {
 
   try {
     const suggestion = await pending;
+    failuresWithoutStatus = 0;
     return NextResponse.json({ ok: true, suggestion, mode, source: "model" as const, rankedBy: ranker.label });
   } catch (error) {
     // Provider timeout, network error, or API error -- degrade rather than
     // surface a broken demo. Logged by class and status only, never the
     // request (the SDK's error objects can carry headers).
     const status = (error as { status?: unknown } | null)?.status;
-    // Groq rejecting one generation that missed the schema happens now and
-    // then on a working key, so it alone doesn't cool down. Anything else
-    // (401, other 400s like a retired model, 429, 5xx, timeout) means the
-    // next call would fail too.
-    const schemaMiss = status === 400 && error instanceof Error && error.message.includes("does not match the expected schema");
-    if (!schemaMiss) coolingUntil = Date.now() + COOLDOWN_MS;
+    // Cool down only when the provider answered with an error that the next
+    // call would hit too (401, 429, 5xx, a 400 like a retired model). Two
+    // things happen now and then on a working key and don't: Groq rejecting
+    // one generation that missed the schema, and a slow generation hitting
+    // the timeout (no status, until it happens 3 times in a row).
+    const schemaMiss =
+      status === 400 && error instanceof Error && error.message.includes("does not match the expected schema");
+    if (typeof status === "number") {
+      if (!schemaMiss) coolingUntil = Date.now() + COOLDOWN_MS;
+    } else if (++failuresWithoutStatus >= MAX_FAILURES_WITHOUT_STATUS) {
+      failuresWithoutStatus = 0;
+      coolingUntil = Date.now() + COOLDOWN_MS;
+    }
     console.error(`suggest: ${ranker.provider} failed`, error instanceof Error ? error.name : typeof error, status ?? "");
     return NextResponse.json({ ok: false, reason: "provider_error" as const });
   }
