@@ -28,11 +28,8 @@ export function Hero({ version }: { version: string }) {
         </div>
       </div>
 
-      <div className="mt-6 flex w-full max-w-3xl flex-col items-center gap-2.5">
+      <div className="mt-6 flex w-full max-w-3xl flex-col items-center">
         <TerminalPlayground />
-        <p className="max-w-xl font-mono text-xs text-muted-foreground">
-          A live demo, ranked by the real Jev model &mdash; not a recording, not hardcoded.
-        </p>
       </div>
     </section>
   );

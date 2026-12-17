@@ -26,11 +26,20 @@ npm run lint
 - `src/lib/fake-history.ts` is a curated, fabricated command history, not
   fetched from anywhere.
 
+## Environment
+
+Every variable in `src/env.ts` is optional, so a fresh clone builds and runs
+with none of them set.
+
+- `TYPESAFE_API_KEY`: lets `/api/suggest` rank the playground's fuzzy
+  matches with the real Jev model. Without it the playground uses
+  `fakeSuggest()` and its caption says the live model is off on that deploy
+  (it asks `GET /api/suggest` at runtime, so this works for a static page
+  whose env is only set at runtime).
+- `GLITCHTIP_DSN`, `NEXT_PUBLIC_GLITCHTIP_DSN`, `NEXT_PUBLIC_UMAMI_*`,
+  `OTEL_*`, `OBS_ENVIRONMENT`: error tracking, analytics and tracing.
+
 ## Deploying
 
-Not deployed yet. This app is meant to be its own Vercel project with **Root
-Directory** set to `site/` in the project settings (Vercel's standard way of
-deploying a subdirectory of a monorepo — no extra config needed here for
-that). Domain (e.g. a subdomain of `findmalek.com`, matching the
-`guesswork.findmalek.com` pattern already used for `install.sh`) is a
-decision for the repo owner.
+Live at https://guesswork.findmalek.com, self-hosted with Dokploy, built from
+this directory.

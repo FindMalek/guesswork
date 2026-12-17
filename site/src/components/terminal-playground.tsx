@@ -47,6 +47,22 @@ async function fetchJevSuggestion(typed: string, signal: AbortSignal): Promise<S
 }
 
 /**
+ * Whether this deploy can reach the real model. `TYPESAFE_API_KEY` is
+ * optional (see src/env.ts), and without it every fuzzy suggestion comes
+ * from `fakeSuggest()`, so the caption has to say so instead of claiming a
+ * live model. Any failure reaching the route counts as not live.
+ */
+async function fetchLiveStatus(signal: AbortSignal): Promise<boolean> {
+  try {
+    const res = await fetch("/api/suggest", { signal });
+    const data = (await res.json()) as { live?: unknown };
+    return data.live === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * A hand-built terminal look-alike, not xterm.js and not a real shell.
  *
  * This exists because a real zsh (and therefore real `zle`/`POSTDISPLAY`,
@@ -72,6 +88,15 @@ export function TerminalPlayground() {
   const [result, setResult] = useState<SuggestionResult | undefined>();
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const [live, setLive] = useState<boolean | undefined>();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchLiveStatus(controller.signal).then((isLive) => {
+      if (!controller.signal.aborted) setLive(isLive);
+    });
+    return () => controller.abort();
+  }, []);
 
   // Below MIN_CHARS, `effectiveSuggestion` below hides whatever's in
   // `result` at render time -- no setState here, so a short buffer never
@@ -230,6 +255,15 @@ export function TerminalPlayground() {
           <kbd className="text-terminal-text">&rarr;</kbd> to accept
         </div>
       </div>
+      <p className="mx-auto mt-2.5 min-h-4 max-w-xl text-center font-mono text-xs text-muted-foreground" aria-live="polite">
+        {live === true && <>A live demo, ranked by the real Jev model &mdash; not a recording, not hardcoded.</>}
+        {live === false && (
+          <>
+            Live model ranking is off on this deploy, so fuzzy matches here come from a simple local scorer. The
+            installed plugin uses a real model.
+          </>
+        )}
+      </p>
     </div>
   );
 }
