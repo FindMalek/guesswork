@@ -3,7 +3,7 @@
  * other findmalek projects (e.g. sonaraem's `packages/orpc/src/utils/rate-limiter.ts`).
  *
  * Tradeoff, same as there: a single-process Map. Fine for this site's
- * traffic (one small Vercel deployment), but limits are NOT shared across
+ * traffic (one small self-hosted container), but limits are NOT shared across
  * serverless function instances -- swap for Upstash Redis (or similar)
  * before this needs to hold under multi-instance concurrent load. Adding
  * that now would be solving a scaling problem this site doesn't have yet.
@@ -98,13 +98,17 @@ export class RateLimiter {
 }
 
 /**
- * Two layers, both must pass: `perIp` stops any one visitor from hammering
- * the endpoint (generous enough for real typing -- a few requests per
- * keystroke burst), and `global` is the hard backstop against the actual
- * fear here (a distributed hit or scraper running up the TypeSafe bill)
- * regardless of how requests are spread across IPs.
+ * Three layers. `perIp` runs on every request and stops any one visitor
+ * from hammering the endpoint (generous enough for real typing -- a few
+ * requests per keystroke burst). The two provider budgets only count
+ * requests that actually reach a model (after the answer cache in the route
+ * misses), and are the hard backstop against a distributed hit or scraper
+ * running up the bill regardless of how requests are spread across IPs:
+ * `providerPerMinute` keeps bursts well under the Groq key's tokens-per-minute
+ * limit (the key is shared with other apps), `providerPerDay` caps the total.
  */
 export const suggestRateLimiters = {
   perIp: new RateLimiter({ max: 30, windowMs: 60 * 1000, keyPrefix: "suggest:ip" }),
-  global: new RateLimiter({ max: 3000, windowMs: 24 * 60 * 60 * 1000, keyPrefix: "suggest:global" }),
+  providerPerMinute: new RateLimiter({ max: 60, windowMs: 60 * 1000, keyPrefix: "suggest:provider:minute" }),
+  providerPerDay: new RateLimiter({ max: 3000, windowMs: 24 * 60 * 60 * 1000, keyPrefix: "suggest:provider:day" }),
 };
