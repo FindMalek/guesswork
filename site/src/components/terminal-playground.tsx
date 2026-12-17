@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 import { fakeSuggest } from "@/lib/fake-rank";
 import { FAKE_HISTORY } from "@/lib/fake-history";
 import type { Suggestion } from "@/lib/suggest-core";
@@ -22,16 +28,28 @@ interface SuggestResponse {
   ok: boolean;
   suggestion?: Suggestion | null;
   reason?: string;
+  source?: "model";
+}
+
+interface FetchedSuggestion {
+  suggestion: Suggestion | undefined;
+  /** true: Jev ranked this. false: the server can't reach Jev. undefined: no signal either way. */
+  modelRanked: boolean | undefined;
 }
 
 /**
  * Asks the real /api/suggest route (a rate-limited server proxy to the real
  * Jev model, see src/lib/typesafe-client.ts) for a ranked suggestion.
- * Returns undefined on ANY non-success outcome -- rate limit, no server
- * credentials, provider timeout, or a network failure reaching the route at
- * all -- so the caller has one fallback path, not several.
+ * `suggestion` is undefined on ANY non-success outcome -- rate limit, no
+ * server credentials, provider timeout, or a network failure reaching the
+ * route at all -- so the caller has one fallback path, not several.
+ * `modelRanked` lets the caption follow what actually happened: a key that
+ * is set but dead looks live to `GET /api/suggest` but fails here.
  */
-async function fetchJevSuggestion(typed: string, signal: AbortSignal): Promise<Suggestion | undefined> {
+async function fetchJevSuggestion(
+  typed: string,
+  signal: AbortSignal,
+): Promise<FetchedSuggestion> {
   try {
     const res = await fetch("/api/suggest", {
       method: "POST",
@@ -40,7 +58,35 @@ async function fetchJevSuggestion(typed: string, signal: AbortSignal): Promise<S
       signal,
     });
     const data = (await res.json()) as SuggestResponse;
-    return data.ok ? (data.suggestion ?? undefined) : undefined;
+    const modelRanked =
+      data.source === "model"
+        ? true
+        : data.reason === "unconfigured" || data.reason === "provider_error"
+          ? false
+          : undefined;
+    return {
+      suggestion: data.ok ? (data.suggestion ?? undefined) : undefined,
+      modelRanked,
+    };
+  } catch {
+    return { suggestion: undefined, modelRanked: undefined };
+  }
+}
+
+/**
+ * Whether this deploy can reach the real model. `TYPESAFE_API_KEY` is
+ * optional (see src/env.ts), and without it every fuzzy suggestion comes
+ * from `fakeSuggest()`, so the caption has to say so instead of claiming a
+ * live model. A failed request returns undefined (unknown), not false, so
+ * a flaky status call never labels a working deploy as demo mode.
+ */
+async function fetchLiveStatus(
+  signal: AbortSignal,
+): Promise<boolean | undefined> {
+  try {
+    const res = await fetch("/api/suggest", { signal });
+    const data = (await res.json()) as { live?: unknown };
+    return typeof data.live === "boolean" ? data.live : undefined;
   } catch {
     return undefined;
   }
@@ -72,6 +118,16 @@ export function TerminalPlayground() {
   const [result, setResult] = useState<SuggestionResult | undefined>();
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const [live, setLive] = useState<boolean | undefined>();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchLiveStatus(controller.signal).then((isLive) => {
+      // A suggestion result that already landed is the stronger signal.
+      if (!controller.signal.aborted) setLive((current) => current ?? isLive);
+    });
+    return () => controller.abort();
+  }, []);
 
   // Below MIN_CHARS, `effectiveSuggestion` below hides whatever's in
   // `result` at render time -- no setState here, so a short buffer never
@@ -84,18 +140,25 @@ export function TerminalPlayground() {
       const controller = new AbortController();
       abortRef.current = controller;
 
-      fetchJevSuggestion(buffer, controller.signal).then((real) => {
-        if (controller.signal.aborted) return;
-        if (real) {
-          setResult({ buffer, suggestion: real });
-          return;
-        }
-        const fake = fakeSuggest(buffer, FAKE_HISTORY);
-        setResult({
-          buffer,
-          suggestion: fake && { command: fake.command, score: fake.score, isPrefix: fake.kind === "prefix" },
-        });
-      });
+      fetchJevSuggestion(buffer, controller.signal).then(
+        ({ suggestion: real, modelRanked }) => {
+          if (controller.signal.aborted) return;
+          if (modelRanked !== undefined) setLive(modelRanked);
+          if (real) {
+            setResult({ buffer, suggestion: real });
+            return;
+          }
+          const fake = fakeSuggest(buffer, FAKE_HISTORY);
+          setResult({
+            buffer,
+            suggestion: fake && {
+              command: fake.command,
+              score: fake.score,
+              isPrefix: fake.kind === "prefix",
+            },
+          });
+        },
+      );
     }, DEBOUNCE_MS);
 
     return () => clearTimeout(timer);
@@ -109,7 +172,9 @@ export function TerminalPlayground() {
   // against a buffer it was never ranked for, once the debounce window
   // closes on a buffer that still happens to clear MIN_CHARS.
   const effectiveSuggestion =
-    buffer.trim().length >= MIN_CHARS && result?.buffer === buffer ? result.suggestion : undefined;
+    buffer.trim().length >= MIN_CHARS && result?.buffer === buffer
+      ? result.suggestion
+      : undefined;
 
   function acceptSuggestion() {
     if (!effectiveSuggestion) return;
@@ -123,7 +188,9 @@ export function TerminalPlayground() {
   }
 
   function handleKeyDown(e: KeyboardEvent<HTMLInputElement>) {
-    const atEnd = e.currentTarget.selectionStart === buffer.length && e.currentTarget.selectionEnd === buffer.length;
+    const atEnd =
+      e.currentTarget.selectionStart === buffer.length &&
+      e.currentTarget.selectionEnd === buffer.length;
 
     if (e.key === "Tab") {
       // Tab always accepts, same as the real plugin's dedicated widget.
@@ -155,7 +222,9 @@ export function TerminalPlayground() {
     if (!effectiveSuggestion) return null;
     const scoreLabel = ` [${effectiveSuggestion.score.toFixed(2)}]`;
     if (effectiveSuggestion.isPrefix) {
-      return { text: effectiveSuggestion.command.slice(buffer.length) + scoreLabel };
+      return {
+        text: effectiveSuggestion.command.slice(buffer.length) + scoreLabel,
+      };
     }
     return { text: `  ⇢ ${effectiveSuggestion.command}${scoreLabel}` };
   }, [effectiveSuggestion, buffer]);
@@ -190,7 +259,9 @@ export function TerminalPlayground() {
           <span className="h-2 w-2 rounded-full bg-terminal-dot" />
           <span className="h-2 w-2 rounded-full bg-terminal-dot" />
           <span className="h-2 w-2 rounded-full bg-terminal-dot" />
-          <span className="ml-3 text-xs text-terminal-muted">zsh &mdash; guesswork playground</span>
+          <span className="ml-3 text-xs text-terminal-muted">
+            zsh &mdash; guesswork playground
+          </span>
         </div>
 
         <div className="cursor-text px-4 py-4 font-mono text-[13px] leading-6 sm:text-sm">
@@ -207,7 +278,9 @@ export function TerminalPlayground() {
               <span className="inline-block w-[1ch] animate-[gw-blink_1s_steps(1)_infinite] bg-terminal-text align-middle">
                 &nbsp;
               </span>
-              {ghost && <span className="text-terminal-muted">{ghost.text}</span>}
+              {ghost && (
+                <span className="text-terminal-muted">{ghost.text}</span>
+              )}
             </span>
           </div>
 
@@ -225,11 +298,27 @@ export function TerminalPlayground() {
         </div>
 
         <div className="border-t border-terminal-border px-4 py-2 text-[11px] text-terminal-muted">
-          Try <code className="text-terminal-text">git</code>, <code className="text-terminal-text">docker</code>, or{" "}
-          <code className="text-terminal-text">kub</code> &middot; <kbd className="text-terminal-text">Tab</kbd> or{" "}
+          Try <code className="text-terminal-text">git</code>,{" "}
+          <code className="text-terminal-text">docker</code>, or{" "}
+          <code className="text-terminal-text">kub</code> &middot;{" "}
+          <kbd className="text-terminal-text">Tab</kbd> or{" "}
           <kbd className="text-terminal-text">&rarr;</kbd> to accept
         </div>
       </div>
+      <p className="mx-auto mt-2.5 min-h-12 max-w-xl text-center font-mono text-xs leading-4 text-muted-foreground sm:min-h-8">
+        {live === true && (
+          <>
+            A live demo, ranked by the real Jev model &mdash; not a recording,
+            not hardcoded.
+          </>
+        )}
+        {live === false && (
+          <>
+            Demo mode: suggestions and scores here come from a simple local
+            scorer. The installed plugin uses a real model.
+          </>
+        )}
+      </p>
     </div>
   );
 }

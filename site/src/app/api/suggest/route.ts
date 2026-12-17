@@ -18,6 +18,15 @@ import { hasTypeSafeCredentials, rankWithJev } from "@/lib/typesafe-client";
  * demo (`fake-rank.ts`) instead of needing separate HTTP-error handling.
  */
 
+// The page itself is static, so whether this deploy has a key can't be baked
+// in at build time (Dokploy sets runtime env only). The playground asks here
+// on mount so its caption never claims real Jev ranking when there is none.
+export const dynamic = "force-dynamic";
+
+export function GET() {
+  return NextResponse.json({ live: hasTypeSafeCredentials() }, { headers: { "Cache-Control": "no-store" } });
+}
+
 const RequestBody = z.object({
   typed: z.string().min(1).max(100),
 });
@@ -58,7 +67,7 @@ export async function POST(request: Request) {
   try {
     const { ranked, hasCompletion } = await rankWithJev(typed, candidates);
     const suggestion = pickSuggestion({ mode, hasCompletion, ranked }) ?? null;
-    return NextResponse.json({ ok: true, suggestion, mode });
+    return NextResponse.json({ ok: true, suggestion, mode, source: "model" as const });
   } catch {
     // Provider timeout, network error, or API error -- degrade rather than
     // surface a broken demo.
