@@ -41,14 +41,15 @@ with none of them set.
   in demo mode. It asks `GET /api/suggest` (`{ live, rankedBy }`) at runtime,
   so this works for a static page whose env is only set at runtime. A dead
   key or provider error also flips it to demo mode.
-
-Model calls are rate limited in `src/lib/rate-limiter.ts`: 30 requests a
-minute per IP, plus 60 provider calls a minute and 3000 a day across all
-visitors. Answers are cached for an hour per typed text (the history is
-fixed, so they don't go stale), and cache hits don't count toward the
-provider budget.
 - `GLITCHTIP_DSN`, `NEXT_PUBLIC_GLITCHTIP_DSN`, `NEXT_PUBLIC_UMAMI_*`,
   `OTEL_*`, `OBS_ENVIRONMENT`: error tracking, analytics and tracing.
+
+Model calls are rate limited in `src/lib/rate-limiter.ts`: 30 requests a
+minute per IP, plus 20 provider calls a minute and 3000 a day across all
+visitors. Answers are cached for an hour per typed text (the history is
+fixed, so they don't go stale), concurrent identical requests share one
+call, and neither counts toward the provider budget. The SDK's retries are
+off, and after a provider error the demo stays in demo mode for a minute.
 
 ## Deploying
 

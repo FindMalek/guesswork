@@ -40,7 +40,8 @@ interface LiveStatus {
 }
 
 interface FetchedSuggestion {
-  suggestion: Suggestion | undefined;
+  /** The server's answer, including a deliberate "nothing fits". Only `undefined` falls back to `fakeSuggest()`. */
+  suggestion: Suggestion | null | undefined;
   /** live: a model ranked this. not live: the server can't reach one. undefined: no signal either way. */
   status: LiveStatus | undefined;
 }
@@ -73,11 +74,15 @@ async function fetchModelSuggestion(
     const status: LiveStatus | undefined =
       data.source === "model"
         ? { live: true, rankedBy: rankedByOf(data.rankedBy) }
-        : data.reason === "unconfigured" || data.reason === "provider_error"
-          ? { live: false }
+        : data.reason === "unconfigured" ||
+            data.reason === "provider_error" ||
+            data.reason === "rate_limited"
+          ? // These all mean the caller shows `fakeSuggest()` output, so the
+            // caption must not keep saying a model ranked it.
+            { live: false }
           : undefined;
     return {
-      suggestion: data.ok ? (data.suggestion ?? undefined) : undefined,
+      suggestion: data.ok ? (data.suggestion ?? null) : undefined,
       status,
     };
   } catch {
@@ -159,8 +164,8 @@ export function TerminalPlayground() {
         ({ suggestion: real, status }) => {
           if (controller.signal.aborted) return;
           if (status !== undefined) setLive(status);
-          if (real) {
-            setResult({ buffer, suggestion: real });
+          if (real !== undefined) {
+            setResult({ buffer, suggestion: real ?? undefined });
             return;
           }
           const fake = fakeSuggest(buffer, FAKE_HISTORY);

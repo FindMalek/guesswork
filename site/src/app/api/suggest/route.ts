@@ -3,7 +3,7 @@ import { z } from "zod";
 import { FAKE_HISTORY } from "@/lib/fake-history";
 import { suggestRateLimiters } from "@/lib/rate-limiter";
 import { pickSuggestion, selectCandidates, type Suggestion } from "@/lib/suggest-core";
-import { activeRanker, rankWithModel } from "@/lib/model-client";
+import { activeRanker, rankWithModel, type Ranker } from "@/lib/model-client";
 
 /**
  * Real model ranking for the landing-page terminal playground (Jev via
@@ -25,7 +25,7 @@ import { activeRanker, rankWithModel } from "@/lib/model-client";
 export const dynamic = "force-dynamic";
 
 export function GET() {
-  const ranker = activeRanker();
+  const ranker = usableRanker();
   return NextResponse.json(
     { live: ranker !== undefined, rankedBy: ranker?.label },
     { headers: { "Cache-Control": "no-store" } },
@@ -44,11 +44,26 @@ const answerCache = new Map<string, { expires: number; suggestion: Suggestion | 
 function cachedAnswer(typed: string): { suggestion: Suggestion | null } | undefined {
   const hit = answerCache.get(typed);
   if (!hit) return undefined;
-  if (Date.now() > hit.expires) {
-    answerCache.delete(typed);
-    return undefined;
-  }
+  answerCache.delete(typed);
+  if (Date.now() > hit.expires) return undefined;
+  // Re-inserted so eviction drops the least recently used entry, keeping the
+  // preset chips cached even if someone floods distinct strings.
+  answerCache.set(typed, hit);
   return hit;
+}
+
+// Concurrent requests for the same uncached `typed` share one provider call.
+const inFlight = new Map<string, Promise<Suggestion | null>>();
+
+// After a provider error (dead key, outage, provider-side rate limit) the
+// demo stays in demo mode for a minute: GET stops claiming live and POST
+// skips the provider, so a broken key doesn't spend the budget on calls that
+// all fail, and the caption doesn't flip back to "live" on every page load.
+const COOLDOWN_MS = 60 * 1000;
+let coolingUntil = 0;
+
+function usableRanker(): Ranker | undefined {
+  return Date.now() < coolingUntil ? undefined : activeRanker();
 }
 
 function cacheAnswer(typed: string, suggestion: Suggestion | null) {
@@ -93,9 +108,12 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: true, suggestion, mode });
   }
 
-  const ranker = activeRanker();
-  if (!ranker) {
+  if (!activeRanker()) {
     return NextResponse.json({ ok: false, reason: "unconfigured" as const });
+  }
+  const ranker = usableRanker();
+  if (!ranker) {
+    return NextResponse.json({ ok: false, reason: "provider_error" as const });
   }
 
   const cached = cachedAnswer(typed);
@@ -109,23 +127,37 @@ export async function POST(request: Request) {
     });
   }
 
-  // Checked only when a provider call is about to happen, so cache hits and
-  // the single-prefix shortcut above never spend the shared budget.
-  if (
-    !suggestRateLimiters.providerPerMinute.check("all").success ||
-    !suggestRateLimiters.providerPerDay.check("all").success
-  ) {
-    return NextResponse.json({ ok: false, reason: "rate_limited" as const });
+  let pending = inFlight.get(typed);
+  if (!pending) {
+    // Checked only when a provider call is about to happen, so cache hits,
+    // joined in-flight calls and the single-prefix shortcut above never spend
+    // the shared budget.
+    if (
+      !suggestRateLimiters.providerPerMinute.check("all").success ||
+      !suggestRateLimiters.providerPerDay.check("all").success
+    ) {
+      return NextResponse.json({ ok: false, reason: "rate_limited" as const });
+    }
+    pending = rankWithModel(ranker.provider, typed, candidates)
+      .then(({ ranked, hasCompletion }) => {
+        const suggestion = pickSuggestion({ mode, hasCompletion, ranked }) ?? null;
+        cacheAnswer(typed, suggestion);
+        return suggestion;
+      })
+      .finally(() => inFlight.delete(typed));
+    inFlight.set(typed, pending);
   }
 
   try {
-    const { ranked, hasCompletion } = await rankWithModel(ranker.provider, typed, candidates);
-    const suggestion = pickSuggestion({ mode, hasCompletion, ranked }) ?? null;
-    cacheAnswer(typed, suggestion);
+    const suggestion = await pending;
     return NextResponse.json({ ok: true, suggestion, mode, source: "model" as const, rankedBy: ranker.label });
-  } catch {
+  } catch (error) {
     // Provider timeout, network error, or API error -- degrade rather than
-    // surface a broken demo.
+    // surface a broken demo. Logged by class and status only, never the
+    // request (the SDK's error objects can carry headers).
+    coolingUntil = Date.now() + COOLDOWN_MS;
+    const status = (error as { status?: unknown } | null)?.status;
+    console.error(`suggest: ${ranker.provider} failed`, error instanceof Error ? error.name : typeof error, status ?? "");
     return NextResponse.json({ ok: false, reason: "provider_error" as const });
   }
 }

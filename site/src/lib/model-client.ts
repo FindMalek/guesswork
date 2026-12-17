@@ -25,6 +25,10 @@ import { env } from "@/env";
 
 const MAX_COMMAND_CHARS = 240;
 const REQUEST_TIMEOUT_MS = 8000;
+// The SDK retries 408/429/5xx twice by default, which would turn one counted
+// call into three upstream requests against a key other apps share, and keep
+// a visitor waiting ~25s. The playground falls back instantly instead.
+const NO_RETRIES = { maxRetries: 0 };
 
 export type Provider = "typesafe" | "groq";
 
@@ -48,11 +52,20 @@ function getClient(provider: Provider): TypeSafeClient {
   if (client?.provider === provider) return client.client;
   const built =
     provider === "typesafe"
-      ? new TypeSafeClient({ apiKey: env.TYPESAFE_API_KEY, timeout: REQUEST_TIMEOUT_MS, logLevel: "error" })
+      ? new TypeSafeClient({
+          apiKey: env.TYPESAFE_API_KEY,
+          timeout: REQUEST_TIMEOUT_MS,
+          retry: NO_RETRIES,
+          logLevel: "error",
+        })
       : new TypeSafeClient({
           apiKey: env.GROQ_API_KEY,
           baseURL: "https://api.groq.com/openai/v1",
+          // Without this the SDK sends its own default, `jev-latest`, and
+          // `groqFetch` forwards it to Groq, which has no such model.
+          defaultModel: DEFAULT_GROQ_MODEL,
           timeout: REQUEST_TIMEOUT_MS,
+          retry: NO_RETRIES,
           logLevel: "error",
           fetch: groqFetch({ apiKey: env.GROQ_API_KEY! }),
         });
