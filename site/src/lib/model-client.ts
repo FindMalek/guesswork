@@ -1,9 +1,10 @@
 import "server-only";
 import { choice, noul, TypeSafeClient } from "@typesafe-ai/sdk";
 // The zsh plugin's own Groq transport, imported rather than copied, so the
-// playground's Groq path sends exactly what `guesswork` sends with
-// `GROQ_API_KEY` set. next.config.ts widens the Turbopack root to allow this.
-import { DEFAULT_GROQ_MODEL, groqFetch } from "../../../src/groq";
+// playground's Groq path sends the same prompt and schema `guesswork` sends
+// with `GROQ_API_KEY` set (only the model differs, see GROQ_MODEL).
+// next.config.ts widens the Turbopack root to allow this.
+import { groqFetch } from "../../../src/groq";
 import type { Candidate, Suggestion } from "./suggest-core";
 import { env } from "@/env";
 
@@ -24,7 +25,18 @@ import { env } from "@/env";
  */
 
 const MAX_COMMAND_CHARS = 240;
+
+// Not the plugin's `DEFAULT_GROQ_MODEL` (`openai/gpt-oss-20b`): against this
+// exact request (full fake history, fuzzy mode) Groq rejected 6 of 6 20b
+// answers with "Generated JSON does not match the expected schema".
+// `openai/gpt-oss-120b` passed 5 of 6 and ranked sensibly (~3.7s, ~2.7K
+// tokens); `qwen/qwen3.8-27b`, the third strict-mode model, never failed but
+// ranked badly (`gst` => `ls -la`). Measured 2026-12-17, see #46 / #47.
+const GROQ_MODEL = "openai/gpt-oss-120b";
 const REQUEST_TIMEOUT_MS = 8000;
+// gpt-oss-120b averaged ~3.7s on this request; a timeout cools the demo down
+// for everyone, so give the slow tail room.
+const GROQ_TIMEOUT_MS = 12000;
 // The SDK retries 408/429/5xx twice by default, which would turn one counted
 // call into three upstream requests against a key other apps share, and keep
 // a visitor waiting ~25s. The playground falls back instantly instead.
@@ -41,7 +53,7 @@ export interface Ranker {
 /** Which provider this deploy ranks with, or undefined when it has no key for any. */
 export function activeRanker(): Ranker | undefined {
   if (env.TYPESAFE_API_KEY) return { provider: "typesafe", label: "the real Jev model" };
-  if (env.GROQ_API_KEY) return { provider: "groq", label: `${DEFAULT_GROQ_MODEL} on Groq` };
+  if (env.GROQ_API_KEY) return { provider: "groq", label: `${GROQ_MODEL} on Groq` };
   return undefined;
 }
 
@@ -63,8 +75,8 @@ function getClient(provider: Provider): TypeSafeClient {
           baseURL: "https://api.groq.com/openai/v1",
           // Without this the SDK sends its own default, `jev-latest`, and
           // `groqFetch` forwards it to Groq, which has no such model.
-          defaultModel: DEFAULT_GROQ_MODEL,
-          timeout: REQUEST_TIMEOUT_MS,
+          defaultModel: GROQ_MODEL,
+          timeout: GROQ_TIMEOUT_MS,
           retry: NO_RETRIES,
           logLevel: "error",
           fetch: groqFetch({ apiKey: env.GROQ_API_KEY! }),

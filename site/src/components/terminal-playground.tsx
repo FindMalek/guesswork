@@ -35,7 +35,7 @@ interface SuggestResponse {
 /** What the caption says about the ranker: live with a name, demo mode, or unknown (undefined). */
 interface LiveStatus {
   live: boolean;
-  /** Who ranked it, e.g. "the real Jev model" or "openai/gpt-oss-20b on Groq". Only set when live. */
+  /** Who ranked it, e.g. "the real Jev model" or "openai/gpt-oss-120b on Groq". Only set when live. */
   rankedBy?: string;
 }
 

@@ -34,9 +34,10 @@ with none of them set.
 - `TYPESAFE_API_KEY`: lets `/api/suggest` rank the playground's fuzzy
   matches with the real Jev model. First choice when set.
 - `GROQ_API_KEY`: used when `TYPESAFE_API_KEY` isn't set. Ranks with the
-  plugin's own Groq provider (`../src/groq.ts`, imported as is, default model
-  `openai/gpt-oss-20b`), which is a general-purpose model, not Jev, and the
-  caption names it that way.
+  plugin's own Groq transport (`../src/groq.ts`, imported as is) with
+  `openai/gpt-oss-120b`, a general-purpose model, not Jev, and the caption
+  names it that way. The plugin's default `openai/gpt-oss-20b` failed Groq's
+  schema check on every playground request, see `src/lib/model-client.ts`.
 - With neither, the playground uses `fakeSuggest()` and its caption says it's
   in demo mode. It asks `GET /api/suggest` (`{ live, rankedBy }`) at runtime,
   so this works for a static page whose env is only set at runtime. A dead
@@ -49,7 +50,9 @@ minute per IP, plus 20 provider calls a minute and 3000 a day across all
 visitors. Answers are cached for an hour per typed text (the history is
 fixed, so they don't go stale), concurrent identical requests share one
 call, and neither counts toward the provider budget. The SDK's retries are
-off, and after a provider error the demo stays in demo mode for a minute.
+off, and after a provider error (other than one generation
+missing the schema) the
+demo stays in demo mode for a minute.
 
 ## Deploying
 
