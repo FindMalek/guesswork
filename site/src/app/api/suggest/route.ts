@@ -155,8 +155,11 @@ export async function POST(request: Request) {
     // Provider timeout, network error, or API error -- degrade rather than
     // surface a broken demo. Logged by class and status only, never the
     // request (the SDK's error objects can carry headers).
-    coolingUntil = Date.now() + COOLDOWN_MS;
     const status = (error as { status?: unknown } | null)?.status;
+    // A 400 is Groq rejecting one generation that missed the schema, which
+    // happens now and then on a working key; anything else (401, 429, 5xx,
+    // timeout) means the next call would fail too.
+    if (status !== 400) coolingUntil = Date.now() + COOLDOWN_MS;
     console.error(`suggest: ${ranker.provider} failed`, error instanceof Error ? error.name : typeof error, status ?? "");
     return NextResponse.json({ ok: false, reason: "provider_error" as const });
   }
