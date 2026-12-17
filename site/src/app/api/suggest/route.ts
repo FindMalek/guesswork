@@ -156,10 +156,12 @@ export async function POST(request: Request) {
     // surface a broken demo. Logged by class and status only, never the
     // request (the SDK's error objects can carry headers).
     const status = (error as { status?: unknown } | null)?.status;
-    // A 400 is Groq rejecting one generation that missed the schema, which
-    // happens now and then on a working key; anything else (401, 429, 5xx,
-    // timeout) means the next call would fail too.
-    if (status !== 400) coolingUntil = Date.now() + COOLDOWN_MS;
+    // Groq rejecting one generation that missed the schema happens now and
+    // then on a working key, so it alone doesn't cool down. Anything else
+    // (401, other 400s like a retired model, 429, 5xx, timeout) means the
+    // next call would fail too.
+    const schemaMiss = status === 400 && error instanceof Error && error.message.includes("does not match the expected schema");
+    if (!schemaMiss) coolingUntil = Date.now() + COOLDOWN_MS;
     console.error(`suggest: ${ranker.provider} failed`, error instanceof Error ? error.name : typeof error, status ?? "");
     return NextResponse.json({ ok: false, reason: "provider_error" as const });
   }

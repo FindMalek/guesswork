@@ -50,7 +50,8 @@ minute per IP, plus 20 provider calls a minute and 3000 a day across all
 visitors. Answers are cached for an hour per typed text (the history is
 fixed, so they don't go stale), concurrent identical requests share one
 call, and neither counts toward the provider budget. The SDK's retries are
-off, and after a provider error (other than a one-off schema rejection) the
+off, and after a provider error (other than one generation
+missing the schema) the
 demo stays in demo mode for a minute.
 
 ## Deploying
