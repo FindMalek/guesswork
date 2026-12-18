@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { formatForShell, suggestionKind } from "./cli.ts";
+import { buildClient, formatForShell, suggestionKind } from "./cli.ts";
+import { DEFAULT_GROQ_MODEL } from "./groq.ts";
+import { suggest } from "./suggest.ts";
 import type { Suggestion } from "./suggest.ts";
 
 const suggestion = (over: Partial<Suggestion> = {}): Suggestion => ({
@@ -31,4 +33,31 @@ test("formatForShell's header line carries the 'script' kind for untried project
 test("formatForShell defaults to prefix/replace when no script set is given (back-compat)", () => {
   const header = formatForShell(suggestion({ isPrefix: true }), 0.9).split("\n")[0];
   assert.equal(header, "0.800 0.900 prefix");
+});
+
+test("the groq client sends an explicit groq model, not the SDK's jev-latest", async (t) => {
+  for (const key of ["TYPESAFE_API_KEY", "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "ANTHROPIC_API_KEY"]) {
+    const saved = process.env[key];
+    delete process.env[key];
+    t.after(() => {
+      if (saved !== undefined) process.env[key] = saved;
+    });
+  }
+  const savedGroq = process.env.GROQ_API_KEY;
+  process.env.GROQ_API_KEY = "gsk-test";
+  t.after(() => {
+    if (savedGroq === undefined) delete process.env.GROQ_API_KEY;
+    else process.env.GROQ_API_KEY = savedGroq;
+  });
+
+  const sentModels: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    sentModels.push(JSON.parse(String(init.body)).model);
+    const answers = { completion: { C00: 1, C01: 0 }, has_completion: 1 };
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ answers }) } }] }), { status: 200 });
+  });
+
+  await suggest(buildClient(1000), "gst", ["git status", "ls -la"]);
+
+  assert.deepEqual(sentModels, [DEFAULT_GROQ_MODEL]);
 });

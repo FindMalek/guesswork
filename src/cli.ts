@@ -4,9 +4,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TypeSafeClient } from "@typesafe-ai/sdk";
-import { anthropicFetch } from "./anthropic.ts";
+import { anthropicFetch, DEFAULT_ANTHROPIC_MODEL } from "./anthropic.ts";
 import { cloudflareFetch } from "./cloudflare.ts";
-import { groqFetch } from "./groq.ts";
+import { DEFAULT_GROQ_MODEL, groqFetch } from "./groq.ts";
 import { readHistoryFile, recentCommands } from "./history.ts";
 import { projectScriptCandidates } from "./project-scripts.ts";
 import { pickSuggestion, selectCandidates, suggest, type Gates, type Suggestion } from "./suggest.ts";
@@ -187,7 +187,7 @@ function hasCredentials(): boolean {
  * for people who'd rather not create a TypeSafe or Cloudflare account, not
  * equivalent models.
  */
-function buildClient(timeoutMs: number): TypeSafeClient {
+export function buildClient(timeoutMs: number): TypeSafeClient {
   if (process.env.TYPESAFE_API_KEY) {
     return new TypeSafeClient({ timeout: timeoutMs, logLevel: "error" });
   }
@@ -207,6 +207,8 @@ function buildClient(timeoutMs: number): TypeSafeClient {
     return new TypeSafeClient({
       apiKey,
       baseURL: "https://api.anthropic.com",
+      // Without it the SDK fills in its own `jev-latest` (#47).
+      defaultModel: DEFAULT_ANTHROPIC_MODEL,
       timeout: timeoutMs,
       logLevel: "error",
       fetch: anthropicFetch({ apiKey }),
@@ -216,6 +218,7 @@ function buildClient(timeoutMs: number): TypeSafeClient {
   return new TypeSafeClient({
     apiKey,
     baseURL: "https://api.groq.com/openai/v1",
+    defaultModel: DEFAULT_GROQ_MODEL,
     timeout: timeoutMs,
     logLevel: "error",
     fetch: groqFetch({ apiKey }),

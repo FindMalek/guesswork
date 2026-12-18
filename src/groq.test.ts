@@ -29,7 +29,7 @@ const typeSafeRequestInit = (model?: string): RequestInit => ({
       completion: {
         type: "choice",
         instructions: "Which command are they typing?",
-        criteria: { C00: "git status" },
+        criteria: { C00: "git status", C01: "git stash" },
       },
       has_completion: {
         type: "noul",
@@ -48,7 +48,7 @@ const groqCompletion = (json: unknown, overrides: Record<string, unknown> = {}) 
   ...overrides,
 });
 
-test("groqFetch posts a chat completions request with a strict JSON schema built from the questions", async () => {
+test("groqFetch posts a JSON mode chat completions request with the schema built from the questions", async () => {
   const fetchImpl = groqFetch({ apiKey: "gsk-test" });
 
   const { calls } = await withStubbedFetch(
@@ -66,18 +66,15 @@ test("groqFetch posts a chat completions request with a strict JSON schema built
 
   const sentBody = JSON.parse(String(calls[0]!.init.body));
   assert.equal(sentBody.model, DEFAULT_GROQ_MODEL);
-  assert.equal(sentBody.response_format.type, "json_schema");
-  assert.equal(sentBody.response_format.json_schema.strict, true);
-  const schema = sentBody.response_format.json_schema.schema;
+  assert.equal(sentBody.response_format.type, "json_object");
+  assert.equal(sentBody.reasoning_effort, "low");
+  const schema = JSON.parse(sentBody.messages[0].content.split("JSON Schema:\n")[1]);
   assert.deepEqual(Object.keys(schema.properties.answers.properties), ["completion", "has_completion"]);
-  assert.deepEqual(Object.keys(schema.properties.answers.properties.completion.properties), ["C00"]);
+  assert.deepEqual(Object.keys(schema.properties.answers.properties.completion.properties), ["C00", "C01"]);
   assert.equal(schema.properties.answers.properties.has_completion.type, "number");
   assert.match(sentBody.messages[1].content, /"typed_so_far":"git st"/);
   assert.equal(sentBody.messages[0].role, "system");
 
-  // additionalProperties: false is required on every object node in strict mode --
-  // the API rejects schemas missing it (see the Structured Outputs docs' mandatory
-  // constraints section).
   assert.equal(schema.additionalProperties, false);
   assert.equal(schema.properties.answers.additionalProperties, false);
   assert.equal(schema.properties.answers.properties.completion.additionalProperties, false);
@@ -153,23 +150,47 @@ test("groqFetch surfaces a non-2xx Groq response as TypeSafe's error shape", asy
   assert.equal(body.error.message, "Invalid API Key");
 });
 
-test("groqFetch surfaces malformed JSON in the message content as a 502", async () => {
-  const fetchImpl = groqFetch({ apiKey: "gsk-test" });
+const groqReply = (content: string) =>
+  new Response(
+    JSON.stringify({
+      model: DEFAULT_GROQ_MODEL,
+      choices: [{ message: { role: "assistant", content } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    }),
+    { status: 200 },
+  );
 
-  const { result: response } = await withStubbedFetch(
-    () =>
-      new Response(
-        JSON.stringify({
-          model: DEFAULT_GROQ_MODEL,
-          choices: [{ message: { role: "assistant", content: "not json" } }],
-          usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-        }),
-        { status: 200 },
-      ),
+test("groqFetch retries once with the validation error when the answer doesn't fit", async () => {
+  const fetchImpl = groqFetch({ apiKey: "gsk-test" });
+  const replies = [
+    groqReply(JSON.stringify({ answers: { completion: { C00: 1 } }, has_completion: "high" })),
+    groqReply(JSON.stringify({ answers: { completion: { C00: 1 }, has_completion: 0.9 } })),
+  ];
+
+  const { result: response, calls } = await withStubbedFetch(
+    () => replies.shift()!,
     () => fetchImpl("https://ignored.example/v1/systemone", typeSafeRequestInit()),
   );
 
-  assert.equal(response.status, 502);
+  assert.equal(calls.length, 2);
+  const retryMessages = JSON.parse(String(calls[1]!.init.body)).messages;
+  assert.match(retryMessages.at(-1).content, /answers\.has_completion must be a number/);
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as any;
+  assert.equal(body.answers.has_completion.noul, 0.9);
+  assert.deepEqual(body.usage, { input_tokens: 2, output_tokens: 2 });
+});
+
+test("groqFetch gives up with a non-retryable 422 when the retry is still invalid", async () => {
+  const fetchImpl = groqFetch({ apiKey: "gsk-test" });
+
+  const { result: response, calls } = await withStubbedFetch(
+    () => groqReply("not json"),
+    () => fetchImpl("https://ignored.example/v1/systemone", typeSafeRequestInit()),
+  );
+
+  assert.equal(calls.length, 2);
+  assert.equal(response.status, 422);
   const body = (await response.json()) as any;
   assert.match(body.error.message, /not valid JSON/);
 });

@@ -10,9 +10,9 @@ import { fileURLToPath } from "node:url";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { noul, TypeSafeClient } from "@typesafe-ai/sdk";
 import * as p from "@clack/prompts";
-import { anthropicFetch } from "./anthropic.ts";
+import { anthropicFetch, DEFAULT_ANTHROPIC_MODEL } from "./anthropic.ts";
 import { cloudflareFetch } from "./cloudflare.ts";
-import { groqFetch } from "./groq.ts";
+import { DEFAULT_GROQ_MODEL, groqFetch } from "./groq.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const BLOCK_START = "# >>> guesswork >>>";
@@ -233,6 +233,8 @@ function buildClient(creds: Credentials): TypeSafeClient {
     return new TypeSafeClient({
       apiKey,
       baseURL: "https://api.anthropic.com",
+      // Without it the SDK fills in its own `jev-latest` (#47).
+      defaultModel: DEFAULT_ANTHROPIC_MODEL,
       timeout: 8000,
       logLevel: "error",
       fetch: anthropicFetch({ apiKey }),
@@ -243,6 +245,7 @@ function buildClient(creds: Credentials): TypeSafeClient {
     return new TypeSafeClient({
       apiKey,
       baseURL: "https://api.groq.com/openai/v1",
+      defaultModel: DEFAULT_GROQ_MODEL,
       timeout: 8000,
       logLevel: "error",
       fetch: groqFetch({ apiKey }),

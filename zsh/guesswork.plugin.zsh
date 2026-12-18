@@ -20,7 +20,7 @@ typeset -g GUESSWORK_PLUGIN_DIR="${0:A:h:h}"
 : ${GUESSWORK_HIGHLIGHT:='fg=8'}    # zle highlight spec for the suggestion text
 : ${GUESSWORK_SHOW_SCORE:=1}        # append the score, e.g. "git status  [0.87]"
 : ${GUESSWORK_NODE:=node}
-: ${GUESSWORK_MODEL:=}              # empty = SDK default (jev-latest)
+: ${GUESSWORK_MODEL:=}              # empty = provider default (jev-latest on TypeSafe)
 : ${GUESSWORK_DEBUG_LOG:=}          # path; when set, each response is appended there
 
 typeset -g _GW_FD= _GW_PID= _GW_REQUEST_BUFFER=
