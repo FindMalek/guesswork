@@ -24,7 +24,7 @@ export interface GroqConfig {
   /** gpt-oss only; other models don't take the parameter. Empty string sends none. */
   reasoningEffort?: "low" | "medium" | "high" | "";
   /** The caller's request timeout. A bad first answer is only retried when a
-   * second call of the same length still fits, so a slow bad answer comes
+   * second call twice as long still fits, so a slow bad answer comes
    * back as a quick 422 rather than a timeout the SDK would retry. */
   timeoutMs?: number;
 }
@@ -272,7 +272,9 @@ export function groqFetch({ apiKey, reasoningEffort = DEFAULT_GROQ_REASONING_EFF
       }
       lastError = read.error;
       const elapsed = performance.now() - started;
-      if (timeoutMs !== undefined && elapsed * 2 > timeoutMs) break;
+      // The retry is longer (it carries the bad reply) and latency varies, so
+      // only start it when twice the first call's time is still left.
+      if (timeoutMs !== undefined && elapsed * 3 > timeoutMs) break;
       messages.push(
         { role: "assistant", content: raw || "(empty reply)" },
         { role: "user", content: `That reply was invalid: ${read.error}. Reply again with only the corrected JSON object.` },
