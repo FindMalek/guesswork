@@ -161,17 +161,16 @@ are fallbacks for when you'd rather not sign up for either: each substitutes
 a real general-purpose chat model for Jev, asked to do the same structured
 evaluation task (see [#1](https://github.com/findmalek/guesswork/issues/1)
 for why a real self-hosted Jev isn't possible today) — not equivalent
-models, escape hatches. Groq is the speed-optimized fallback: its
-structured-output "strict" mode guarantees schema-valid JSON by constrained
-decoding on custom LPU hardware, a stronger guarantee than Anthropic's
-schema-constrained (but not decoding-guaranteed) output — whether that
-closes the latency gap with Jev hasn't been benchmarked yet
-([#11](https://github.com/findmalek/guesswork/issues/11)).
+models, escape hatches. Groq is the speed-optimized fallback, running
+`openai/gpt-oss-120b` on custom LPU hardware in JSON mode, with the answer
+checked and retried once if it doesn't fit (about 1s median, 1.8s p90 on
+the playground's history, see
+[#47](https://github.com/findmalek/guesswork/issues/47)).
 
 | | TypeSafe (direct) | Cloudflare Workers AI | Anthropic (fallback) | Groq (fallback) |
 | --- | --- | --- | --- | --- |
 | Runs | Jev | Jev | a real Claude model | a real open-weight model |
-| Input price | $42 / billion tokens | $42 / billion tokens | Haiku 4.5: $1 / million tokens | GPT-OSS 20B: ~$0.075 / million tokens¹ |
+| Input price | $42 / billion tokens | $42 / billion tokens | Haiku 4.5: $1 / million tokens | GPT-OSS 120B: ~$0.15 / million tokens¹ |
 | Context length | not published | 32,000 tokens | 200,000 tokens | 128,000 tokens |
 | Credentials | [API key](https://typesafe.ai) | [account ID + token](#finding-your-cloudflare-account-id-and-api-token) | [API key](https://console.anthropic.com/settings/keys) | [API key](https://console.groq.com/keys) |
 | Billed through | TypeSafe | Cloudflare | Anthropic | Groq |
@@ -215,7 +214,7 @@ Set these before sourcing the plugin (above the `source` line in `.zshrc`):
 | `GUESSWORK_HIGHLIGHT` | `fg=8` | zle highlight spec for the suggestion |
 | `GUESSWORK_SHOW_SCORE` | `1` | Append the score, e.g. `[0.87]` |
 | `GUESSWORK_NODE` | `node` | Node binary |
-| `GUESSWORK_MODEL` | *(varies)* | Model override — TypeSafe: Jev version; Anthropic: Claude model (default `claude-haiku-4-5`); Groq: chat model (default `openai/gpt-oss-20b`); ignored on Cloudflare |
+| `GUESSWORK_MODEL` | *(varies)* | Model override — TypeSafe: Jev version; Anthropic: Claude model (default `claude-haiku-4-5`); Groq: chat model (default `openai/gpt-oss-120b`); ignored on Cloudflare |
 | `GUESSWORK_PROJECT_SCRIPTS` | `1` | Set to `0` to stop adding `package.json`/`Makefile` commands as candidates (see [How it works](#how-it-works)) |
 | `GUESSWORK_DEBUG_LOG` | *(unset)* | When set, every request/response is appended to this file |
 

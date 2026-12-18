@@ -36,8 +36,8 @@ with none of them set.
 - `GROQ_API_KEY`: used when `TYPESAFE_API_KEY` isn't set. Ranks with the
   plugin's own Groq transport (`../src/groq.ts`, imported as is) with
   `openai/gpt-oss-120b`, a general-purpose model, not Jev, and the caption
-  names it that way. The plugin's default `openai/gpt-oss-20b` failed Groq's
-  schema check on every playground request, see `src/lib/model-client.ts`.
+  names it that way. That's the plugin's `DEFAULT_GROQ_MODEL`; see #47 for
+  why not `openai/gpt-oss-20b`.
 - With neither, the playground uses `fakeSuggest()` and its caption says it's
   in demo mode. It asks `GET /api/suggest` (`{ live, rankedBy }`) at runtime,
   so this works for a static page whose env is only set at runtime. A dead

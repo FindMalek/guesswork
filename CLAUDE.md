@@ -12,8 +12,8 @@ both run the real Jev model, same request shape, different account/billing.
 fallbacks for when the user doesn't want either account at all — each
 substitutes a real general-purpose chat model for Jev, not Jev itself (see #1,
 #11, and the README's "Choose a provider" for why). Groq is the
-speed-optimized fallback (custom LPU hardware, and its structured-output
-"strict" mode guarantees schema-valid JSON by constrained decoding). Default
+speed-optimized fallback (custom LPU hardware, `openai/gpt-oss-120b` in JSON
+mode, answers validated and retried once, see #47). Default
 to TypeSafe or Cloudflare unless the user specifically doesn't want a
 TypeSafe or Cloudflare account, or already has an Anthropic or Groq key on
 hand and wants the fastest path (in which case Groq is worth trying first for

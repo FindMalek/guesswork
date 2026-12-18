@@ -9,14 +9,10 @@ import type { Fetch } from "@typesafe-ai/sdk";
  * pointed at a general-purpose chat model instead of a purpose-built
  * classifier (#11).
  *
- * Groq exposes an OpenAI-compatible chat completions endpoint with a
- * genuinely stronger structured-output guarantee than Anthropic's today:
- * `strict: true` uses constrained decoding to *guarantee* the output always
- * matches the schema exactly (verified against console.groq.com/docs/structured-outputs
- * directly, not just the issue's summary of it -- see DEFAULT_GROQ_MODEL's
- * comment for a real discrepancy that check turned up). Streaming and tool
- * use aren't supported together with structured outputs, but this provider
- * uses neither, so that limitation doesn't apply here.
+ * Groq exposes an OpenAI-compatible chat completions endpoint. This uses its
+ * JSON mode with the schema in the prompt, checks the answer itself and
+ * retries once with the error, rather than strict `json_schema`: in practice
+ * strict mode rejected answers instead of constraining them (see groqFetch).
  *
  * Same "swap only TypeSafeClient's transport" trick as cloudflare.ts and
  * anthropic.ts: translate the outgoing /v1/systemone call into a Groq chat
@@ -25,18 +21,23 @@ import type { Fetch } from "@typesafe-ai/sdk";
  */
 export interface GroqConfig {
   apiKey: string;
+  /** gpt-oss only; other models don't take the parameter. Empty string sends none. */
+  reasoningEffort?: "low" | "medium" | "high" | "";
+  /** The caller's request timeout. A bad first answer is only retried when a
+   * second call twice as long still fits, so a slow bad answer comes
+   * back as a quick 422 rather than a timeout the SDK would retry. */
+  timeoutMs?: number;
 }
 
-// Verified against console.groq.com/docs/structured-outputs (fetched directly,
-// not taken from the issue's summary): as of this writing, exactly three models
-// support strict: true constrained decoding -- openai/gpt-oss-20b,
-// openai/gpt-oss-120b, and qwen/qwen3.8-27b. That last one is a real
-// discrepancy from #11's write-up, which named "Qwen3 32B" -- the standalone
-// qwen3-32b model exists on Groq but is NOT in the current strict-mode table;
-// qwen/qwen3.8-27b is. Defaulting to gpt-oss-20b: cheapest and fastest of the
-// three (see README's pricing table), which matters most for a per-keystroke
-// request.
-export const DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b";
+/** Prefix of groqFetch's own "the answer didn't fit" error, so callers can
+ * tell it from an upstream 422. */
+export const GROQ_SCHEMA_MISS = "Groq answer did not match the expected shape";
+
+// gpt-oss-20b, the old default, failed Groq's schema check on 20 of 20
+// playground requests; qwen/qwen3.8-27b answered but ranked badly (`gst` =>
+// `ls -la`). Measured on the real playground inputs, see #47.
+export const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
+export const DEFAULT_GROQ_REASONING_EFFORT = "low";
 
 interface ChoiceQuestion {
   type: "choice";
@@ -74,8 +75,7 @@ function describe(value: unknown): string {
 
 /** Builds the JSON schema for { answers: { <question id>: <answer> } }, matching
  * suggest.ts's buildRequest() output exactly (one Choice, one Noul, never Score).
- * Ported from anthropic.ts's buildOutputSchema -- Groq's strict mode has the same
- * additionalProperties: false requirement on every object node. */
+ * Ported from anthropic.ts's buildOutputSchema; sent in the system prompt. */
 function buildOutputSchema(questions: Record<string, SupportedQuestion>): Record<string, unknown> {
   const answerProps: Record<string, unknown> = {};
   const answerRequired: string[] = [];
@@ -143,14 +143,60 @@ function errorResponse(status: number, message: string): Response {
   });
 }
 
-export function groqFetch({ apiKey }: GroqConfig): Fetch {
+type GroqMessage = { role: "system" | "user" | "assistant"; content: string };
+
+/** Reads the model's reply into TypeSafe's answer shape, or says why it can't. */
+function readAnswers(
+  raw: string,
+  questions: Record<string, SupportedQuestion>,
+): { answers: Record<string, unknown> } | { error: string } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { error: "the reply was not valid JSON" };
+  }
+  const given = (parsed as { answers?: unknown } | null)?.answers;
+  if (!given || typeof given !== "object") return { error: 'the reply has no "answers" object' };
+
+  const answers: Record<string, unknown> = {};
+  for (const [id, question] of Object.entries(questions)) {
+    // gpt-oss on low reasoning effort sometimes closes `answers` early and puts
+    // the last answer beside it; where it landed doesn't change what it means.
+    const value = (given as Record<string, unknown>)[id] ?? (parsed as Record<string, unknown>)[id];
+    if (question.type === "noul") {
+      const noul = typeof value === "number" || typeof value === "string" ? Number(value) : Number.NaN;
+      if (!Number.isFinite(noul) || noul < 0 || noul > 1 || value === "") {
+        return { error: `answers.${id} must be a number between 0 and 1` };
+      }
+      answers[id] = { type: "noul", noul };
+      continue;
+    }
+    if (!value || typeof value !== "object") return { error: `answers.${id} must be an object of label probabilities` };
+    // Every allowed label, and only those: a missing label reads as 0, an
+    // invented one is dropped, rather than failing the whole answer.
+    const raw = {} as Record<string, number>;
+    for (const label of Object.keys(question.criteria)) {
+      const p = (value as Record<string, unknown>)[label];
+      raw[label] = typeof p === "number" && Number.isFinite(p) ? Math.max(0, p) : 0;
+    }
+    if (!Object.values(raw).some((p) => p > 0)) return { error: `answers.${id} gives no label a probability above 0` };
+    const probabilities = normalizeProbabilities(raw);
+    const [choice] = Object.entries(probabilities).sort((a, b) => b[1] - a[1])[0]!;
+    answers[id] = { type: "choice", choice, confidence: probabilities[choice] ?? 0, probabilities };
+  }
+  return { answers };
+}
+
+export function groqFetch({ apiKey, reasoningEffort = DEFAULT_GROQ_REASONING_EFFORT, timeoutMs }: GroqConfig): Fetch {
   return async (_input, init = {}) => {
     const body = init.body ? JSON.parse(String(init.body)) : {};
-    const { state, questions, model } = body as {
+    const { state, questions, model: requestedModel } = body as {
       state: unknown;
       questions: Record<string, SupportedQuestion>;
       model?: string;
     };
+    const model = requestedModel || DEFAULT_GROQ_MODEL;
 
     const documentJson = JSON.stringify(state).replace(/</g, "\\u003c").replace(/>/g, "\\u003e");
     const userContent = `<document>\n${documentJson}\n</document>`;
@@ -162,70 +208,80 @@ export function groqFetch({ apiKey }: GroqConfig): Fetch {
       return errorResponse(400, err instanceof Error ? err.message : String(err));
     }
 
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        model: model ?? DEFAULT_GROQ_MODEL,
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: userContent },
-        ],
-        response_format: {
-          type: "json_schema",
-          json_schema: { name: "guesswork_answers", strict: true, schema },
+    // JSON mode plus our own validation instead of strict json_schema: Groq
+    // rejected 7 of 60 gpt-oss-120b answers on the playground requests with
+    // "Generated JSON does not match the expected schema". See #47.
+    const messages: GroqMessage[] = [
+      { role: "system", content: `${SYSTEM_PROMPT}\n\nReply with only a JSON object matching this JSON Schema:\n${JSON.stringify(schema)}` },
+      { role: "user", content: userContent },
+    ];
+
+    let usage = { input_tokens: 0, output_tokens: 0 };
+    let responseModel: unknown;
+    let lastError = "";
+
+    // One retry, with the validation error, when the answer doesn't fit.
+    const started = performance.now();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${apiKey}`,
+          "content-type": "application/json",
         },
-      }),
-      ...(init.signal ? { signal: init.signal } : {}),
-    });
+        body: JSON.stringify({
+          model,
+          messages,
+          response_format: { type: "json_object" },
+          ...(reasoningEffort && model.startsWith("openai/gpt-oss") ? { reasoning_effort: reasoningEffort } : {}),
+        }),
+        ...(init.signal ? { signal: init.signal } : {}),
+      });
 
-    const text = await response.text();
-    let payload: Record<string, unknown> | undefined;
-    try {
-      payload = text ? (JSON.parse(text) as Record<string, unknown>) : undefined;
-    } catch {
-      payload = undefined;
-    }
-
-    if (!response.ok || !payload) {
-      const message =
-        (payload?.error as { message?: string } | undefined)?.message ?? response.statusText ?? "Groq request failed";
-      return errorResponse(response.ok ? 502 : response.status, message);
-    }
-
-    const choices = payload.choices as { message?: { content?: string } }[] | undefined;
-    const raw = choices?.[0]?.message?.content ?? "";
-
-    let parsed: { answers: Record<string, unknown> };
-    try {
-      parsed = JSON.parse(raw) as { answers: Record<string, unknown> };
-    } catch {
-      return errorResponse(502, "Groq response was not valid JSON despite schema-constrained output");
-    }
-
-    const answers: Record<string, unknown> = {};
-    for (const [id, question] of Object.entries(questions)) {
-      const value = parsed.answers[id];
-      if (question.type === "noul") {
-        const noul = Math.min(1, Math.max(0, Number(value)));
-        answers[id] = { type: "noul", noul };
-      } else {
-        const probabilities = normalizeProbabilities(value as Record<string, number>);
-        const [choice] = Object.entries(probabilities).sort((a, b) => b[1] - a[1])[0] ?? ["", 0];
-        answers[id] = { type: "choice", choice, confidence: probabilities[choice] ?? 0, probabilities };
+      const text = await response.text();
+      let payload: Record<string, unknown> | undefined;
+      try {
+        payload = text ? (JSON.parse(text) as Record<string, unknown>) : undefined;
+      } catch {
+        payload = undefined;
       }
+
+      const error = payload?.error as { message?: string; code?: string; failed_generation?: string } | undefined;
+      // JSON mode still 400s when the model's output isn't parseable JSON;
+      // that's a bad answer to retry, not a request error.
+      const badGeneration = response.status === 400 && error?.code === "json_validate_failed";
+      if ((!response.ok || !payload) && !badGeneration) {
+        const message = error?.message ?? response.statusText ?? "Groq request failed";
+        return errorResponse(response.ok ? 502 : response.status, message);
+      }
+
+      const raw = badGeneration
+        ? (error?.failed_generation ?? "")
+        : ((payload!.choices as { message?: { content?: string } }[] | undefined)?.[0]?.message?.content ?? "");
+      const callUsage = payload?.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
+      usage = {
+        input_tokens: usage.input_tokens + (callUsage?.prompt_tokens ?? 0),
+        output_tokens: usage.output_tokens + (callUsage?.completion_tokens ?? 0),
+      };
+      responseModel = payload?.model ?? responseModel;
+
+      const read = readAnswers(raw, questions);
+      if ("answers" in read) {
+        const result = { model: responseModel ?? model, answers: read.answers, usage };
+        return new Response(JSON.stringify(result), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      lastError = read.error;
+      const elapsed = performance.now() - started;
+      // The retry is longer (it carries the bad reply) and latency varies, so
+      // only start it when twice the first call's time is still left.
+      if (timeoutMs !== undefined && elapsed * 3 > timeoutMs) break;
+      messages.push(
+        { role: "assistant", content: raw || "(empty reply)" },
+        { role: "user", content: `That reply was invalid: ${read.error}. Reply again with only the corrected JSON object.` },
+      );
     }
 
-    const usage = payload.usage as { prompt_tokens?: number; completion_tokens?: number } | undefined;
-    const result = {
-      model: payload.model ?? model ?? DEFAULT_GROQ_MODEL,
-      answers,
-      usage: { input_tokens: usage?.prompt_tokens ?? 0, output_tokens: usage?.completion_tokens ?? 0 },
-    };
-
-    return new Response(JSON.stringify(result), { status: 200, headers: { "content-type": "application/json" } });
+    // 422, not 5xx: the SDK retries 5xx, which would repeat both attempts.
+    return errorResponse(422, `${GROQ_SCHEMA_MISS}: ${lastError}`);
   };
 }
