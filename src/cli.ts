@@ -221,7 +221,7 @@ export function buildClient(timeoutMs: number): TypeSafeClient {
     defaultModel: DEFAULT_GROQ_MODEL,
     timeout: timeoutMs,
     logLevel: "error",
-    fetch: groqFetch({ apiKey }),
+    fetch: groqFetch({ apiKey, timeoutMs }),
   });
 }
 

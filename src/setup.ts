@@ -248,7 +248,7 @@ function buildClient(creds: Credentials): TypeSafeClient {
       defaultModel: DEFAULT_GROQ_MODEL,
       timeout: 8000,
       logLevel: "error",
-      fetch: groqFetch({ apiKey }),
+      fetch: groqFetch({ apiKey, timeoutMs: 8000 }),
     });
   }
   const { accountId, apiToken } = creds as { accountId: string; apiToken: string };

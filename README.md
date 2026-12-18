@@ -163,14 +163,14 @@ evaluation task (see [#1](https://github.com/findmalek/guesswork/issues/1)
 for why a real self-hosted Jev isn't possible today) — not equivalent
 models, escape hatches. Groq is the speed-optimized fallback, running
 `openai/gpt-oss-120b` on custom LPU hardware in JSON mode, with the answer
-checked and retried once if it doesn't fit (about 1.3s a request on the
-playground's history, see
+checked and retried once if it doesn't fit (about 1s median, 1.8s p90 on
+the playground's history, see
 [#47](https://github.com/findmalek/guesswork/issues/47)).
 
 | | TypeSafe (direct) | Cloudflare Workers AI | Anthropic (fallback) | Groq (fallback) |
 | --- | --- | --- | --- | --- |
 | Runs | Jev | Jev | a real Claude model | a real open-weight model |
-| Input price | $42 / billion tokens | $42 / billion tokens | Haiku 4.5: $1 / million tokens | GPT-OSS 20B: ~$0.075 / million tokens¹ |
+| Input price | $42 / billion tokens | $42 / billion tokens | Haiku 4.5: $1 / million tokens | GPT-OSS 120B: ~$0.15 / million tokens¹ |
 | Context length | not published | 32,000 tokens | 200,000 tokens | 128,000 tokens |
 | Credentials | [API key](https://typesafe.ai) | [account ID + token](#finding-your-cloudflare-account-id-and-api-token) | [API key](https://console.anthropic.com/settings/keys) | [API key](https://console.groq.com/keys) |
 | Billed through | TypeSafe | Cloudflare | Anthropic | Groq |

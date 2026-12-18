@@ -194,3 +194,28 @@ test("groqFetch gives up with a non-retryable 422 when the retry is still invali
   const body = (await response.json()) as any;
   assert.match(body.error.message, /not valid JSON/);
 });
+
+test("groqFetch accepts an answer the model put beside answers instead of inside it", async () => {
+  const fetchImpl = groqFetch({ apiKey: "gsk-test" });
+
+  const { result: response, calls } = await withStubbedFetch(
+    () => groqReply(JSON.stringify({ answers: { completion: { C00: 1 } }, has_completion: 0.8 })),
+    () => fetchImpl("https://ignored.example/v1/systemone", typeSafeRequestInit()),
+  );
+
+  assert.equal(calls.length, 1);
+  const body = (await response.json()) as any;
+  assert.equal(body.answers.has_completion.noul, 0.8);
+});
+
+test("groqFetch skips the retry when a second call wouldn't fit in the timeout", async () => {
+  const fetchImpl = groqFetch({ apiKey: "gsk-test", timeoutMs: 0 });
+
+  const { result: response, calls } = await withStubbedFetch(
+    () => groqReply("not json"),
+    () => fetchImpl("https://ignored.example/v1/systemone", typeSafeRequestInit()),
+  );
+
+  assert.equal(calls.length, 1);
+  assert.equal(response.status, 422);
+});

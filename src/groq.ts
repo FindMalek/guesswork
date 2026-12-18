@@ -23,10 +23,18 @@ export interface GroqConfig {
   apiKey: string;
   /** gpt-oss only; other models don't take the parameter. Empty string sends none. */
   reasoningEffort?: "low" | "medium" | "high" | "";
+  /** The caller's request timeout. A bad first answer is only retried when a
+   * second call of the same length still fits, so a slow bad answer comes
+   * back as a quick 422 rather than a timeout the SDK would retry. */
+  timeoutMs?: number;
 }
 
-// gpt-oss-20b, the old default, failed Groq's schema check on every
-// playground request; qwen/qwen3.8-27b answered but ranked badly (`gst` =>
+/** Prefix of groqFetch's own "the answer didn't fit" error, so callers can
+ * tell it from an upstream 422. */
+export const GROQ_SCHEMA_MISS = "Groq answer did not match the expected shape";
+
+// gpt-oss-20b, the old default, failed Groq's schema check on 20 of 20
+// playground requests; qwen/qwen3.8-27b answered but ranked badly (`gst` =>
 // `ls -la`). Measured on the real playground inputs, see #47.
 export const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
 export const DEFAULT_GROQ_REASONING_EFFORT = "low";
@@ -157,9 +165,11 @@ function readAnswers(
     // the last answer beside it; where it landed doesn't change what it means.
     const value = (given as Record<string, unknown>)[id] ?? (parsed as Record<string, unknown>)[id];
     if (question.type === "noul") {
-      const noul = typeof value === "number" ? value : Number.NaN;
-      if (!Number.isFinite(noul)) return { error: `answers.${id} must be a number between 0 and 1` };
-      answers[id] = { type: "noul", noul: Math.min(1, Math.max(0, noul)) };
+      const noul = typeof value === "number" || typeof value === "string" ? Number(value) : Number.NaN;
+      if (!Number.isFinite(noul) || noul < 0 || noul > 1 || value === "") {
+        return { error: `answers.${id} must be a number between 0 and 1` };
+      }
+      answers[id] = { type: "noul", noul };
       continue;
     }
     if (!value || typeof value !== "object") return { error: `answers.${id} must be an object of label probabilities` };
@@ -178,7 +188,7 @@ function readAnswers(
   return { answers };
 }
 
-export function groqFetch({ apiKey, reasoningEffort = DEFAULT_GROQ_REASONING_EFFORT }: GroqConfig): Fetch {
+export function groqFetch({ apiKey, reasoningEffort = DEFAULT_GROQ_REASONING_EFFORT, timeoutMs }: GroqConfig): Fetch {
   return async (_input, init = {}) => {
     const body = init.body ? JSON.parse(String(init.body)) : {};
     const { state, questions, model: requestedModel } = body as {
@@ -199,9 +209,8 @@ export function groqFetch({ apiKey, reasoningEffort = DEFAULT_GROQ_REASONING_EFF
     }
 
     // JSON mode plus our own validation instead of strict json_schema: Groq
-    // rejected about 1 in 10 gpt-oss-120b answers on the playground request
-    // with "Generated JSON does not match the expected schema", and every
-    // gpt-oss-20b one. See #47.
+    // rejected 7 of 60 gpt-oss-120b answers on the playground requests with
+    // "Generated JSON does not match the expected schema". See #47.
     const messages: GroqMessage[] = [
       { role: "system", content: `${SYSTEM_PROMPT}\n\nReply with only a JSON object matching this JSON Schema:\n${JSON.stringify(schema)}` },
       { role: "user", content: userContent },
@@ -212,6 +221,7 @@ export function groqFetch({ apiKey, reasoningEffort = DEFAULT_GROQ_REASONING_EFF
     let lastError = "";
 
     // One retry, with the validation error, when the answer doesn't fit.
+    const started = performance.now();
     for (let attempt = 0; attempt < 2; attempt++) {
       const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
@@ -261,13 +271,15 @@ export function groqFetch({ apiKey, reasoningEffort = DEFAULT_GROQ_REASONING_EFF
         return new Response(JSON.stringify(result), { status: 200, headers: { "content-type": "application/json" } });
       }
       lastError = read.error;
+      const elapsed = performance.now() - started;
+      if (timeoutMs !== undefined && elapsed * 2 > timeoutMs) break;
       messages.push(
-        { role: "assistant", content: raw },
+        { role: "assistant", content: raw || "(empty reply)" },
         { role: "user", content: `That reply was invalid: ${read.error}. Reply again with only the corrected JSON object.` },
       );
     }
 
     // 422, not 5xx: the SDK retries 5xx, which would repeat both attempts.
-    return errorResponse(422, `Groq answer did not match the expected shape: ${lastError}`);
+    return errorResponse(422, `${GROQ_SCHEMA_MISS}: ${lastError}`);
   };
 }

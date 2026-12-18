@@ -4,7 +4,7 @@ import { choice, noul, TypeSafeClient } from "@typesafe-ai/sdk";
 // playground's Groq path sends the same prompt and schema `guesswork` sends
 // with `GROQ_API_KEY` set.
 // next.config.ts widens the Turbopack root to allow this.
-import { DEFAULT_GROQ_MODEL, groqFetch } from "../../../src/groq";
+import { DEFAULT_GROQ_MODEL, GROQ_SCHEMA_MISS, groqFetch } from "../../../src/groq";
 import type { Candidate, Suggestion } from "./suggest-core";
 import { env } from "@/env";
 
@@ -25,6 +25,8 @@ import { env } from "@/env";
  */
 
 const MAX_COMMAND_CHARS = 240;
+
+export { GROQ_SCHEMA_MISS };
 
 const GROQ_MODEL = DEFAULT_GROQ_MODEL;
 const REQUEST_TIMEOUT_MS = 8000;
@@ -73,7 +75,7 @@ function getClient(provider: Provider): TypeSafeClient {
           timeout: GROQ_TIMEOUT_MS,
           retry: NO_RETRIES,
           logLevel: "error",
-          fetch: groqFetch({ apiKey: env.GROQ_API_KEY! }),
+          fetch: groqFetch({ apiKey: env.GROQ_API_KEY!, timeoutMs: GROQ_TIMEOUT_MS }),
         });
   client = { provider, client: built };
   return built;

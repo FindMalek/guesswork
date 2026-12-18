@@ -3,7 +3,7 @@ import { z } from "zod";
 import { FAKE_HISTORY } from "@/lib/fake-history";
 import { suggestRateLimiters } from "@/lib/rate-limiter";
 import { pickSuggestion, selectCandidates, type Suggestion } from "@/lib/suggest-core";
-import { activeRanker, rankWithModel, type Ranker } from "@/lib/model-client";
+import { activeRanker, GROQ_SCHEMA_MISS, rankWithModel, type Ranker } from "@/lib/model-client";
 
 /**
  * Real model ranking for the landing-page terminal playground (Jev via
@@ -170,7 +170,8 @@ export async function POST(request: Request) {
     // that still missed the schema after groqFetch's retry (its 422), and a
     // slow generation hitting the timeout (no status, until it happens 3
     // times in a row).
-    const schemaMiss = status === 422;
+    const schemaMiss =
+      ranker.provider === "groq" && status === 422 && error instanceof Error && error.message.includes(GROQ_SCHEMA_MISS);
     if (typeof status === "number") {
       if (!schemaMiss) coolingUntil = Date.now() + COOLDOWN_MS;
     } else if (++failuresWithoutStatus >= MAX_FAILURES_WITHOUT_STATUS) {
